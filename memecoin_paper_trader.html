@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Memecoin paper trader</title>
+<style>
+:root{--bg:#141a2b;--panel:#1e2740;--ink:#eef0f6;--dim:#a3adc6;--buy:#5fd3bc;--warn:#f2c14e}
+body{margin:0 auto;max-width:860px;padding:16px;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+h1{font:600 26px Georgia,serif;margin:0}h2{font:600 19px Georgia,serif;margin:28px 0 8px}
+p{color:var(--dim);margin:4px 0}
+#eq{font:600 44px Georgia,serif;font-variant-numeric:tabular-nums}
+button,input{font:inherit;border-radius:6px;border:1px solid var(--dim);background:var(--panel);color:var(--ink);padding:7px 12px}
+button{cursor:pointer;border-color:var(--buy)}input{width:70px}
+.row{background:var(--panel);border-radius:8px;padding:10px 12px;margin:8px 0;display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;overflow-wrap:anywhere}
+.row small{display:block;color:var(--dim)}.flag{color:var(--warn)}
+#msg{color:var(--warn);min-height:1.5em}
+</style></head><body>
+<h1>Memecoin paper trader</h1>
+<p>Simulated money only. No wallet connection.</p>
+<div id="eq"></div><p id="stats"></p><div id="msg" role="status"></div>
+<h2>Positions</h2><button id="mark">Update prices</button> <button id="reset">Reset account</button><div id="pos"></div>
+<h2>New tokens</h2>
+<label>Buy size $ <input id="size" type="number" value="5" min="1" step="1"></label> <button id="scan">Scan DexScreener</button>
+<p>Not checked: holders, mint or freeze authority, liquidity locks, contract code. No flags does not mean safe.</p>
+<div id="list"></div>
+<script>
+const API="https://api.dexscreener.com",CHAINS=["solana","ethereum","bsc","base"],START=100,FEE=.01,MAXPOS=.10,KEY="memebot-v1";
+const $=id=>document.getElementById(id);
+const fresh=()=>({cash:START,pos:{},pnl:[],peak:START,dd:0});
+let S=fresh(),saved=true;
+try{const s=JSON.parse(localStorage.getItem(KEY));if(s)S=s}catch(e){saved=false}
+const equity=()=>S.cash+Object.values(S.pos).reduce((a,p)=>a+p.value,0);
+const liq=p=>Number(p.liquidity?.usd)||0;
+function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
+function commit(){const v=equity();S.peak=Math.max(S.peak,v);S.dd=Math.max(S.dd,(S.peak-v)/S.peak);
+ try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){saved=false}render()}
+async function get(path){const r=await fetch(API+path);if(!r.ok)throw Error("DexScreener returned "+r.status);return r.json()}
+async function best(chain,addrs){const out={};
+ for(const p of await get(`/tokens/v1/${chain}/${addrs.slice(0,30).join(",")}`)){const a=p.baseToken.address;if(!out[a]||liq(p)>liq(out[a]))out[a]=p}
+ return out}
+function flags(p){const f=[],l=liq(p),v=p.volume?.h24,t=p.txns?.h24,m=p.marketCap,c=p.pairCreatedAt;
+ if(!l)f.push("no liquidity data");else if(l<20000)f.push("low liquidity");
+ if(c==null)f.push("age unknown");else if(Date.now()-c<864e5)f.push("under 24 hours old");
+ if(v==null)f.push("volume unknown");else if(l&&v>20*l)f.push("volume over 20× liquidity");
+ if(m&&l&&l/m<.03)f.push("thin liquidity for market cap");
+ if(t&&t.buys>20&&t.sells<t.buys*.1)f.push("very few sells, possible honeypot");
+ return f}
+function buy(chain,addr,sym,usd,price,l){
+ if(!(price>0&&l>0))throw Error("No price or liquidity, so no trade.");
+ if(!(usd>0&&usd<=S.cash))throw Error("Amount must be above 0 and within your cash.");
+ const k=chain+":"+addr,h=S.pos[k]||{chain,addr,sym,qty:0,cost:0,value:0};
+ if(h.cost+usd>MAXPOS*equity()+1e-9)throw Error("That is over the 10% limit for one token.");
+ const net=usd*(1-FEE),qty=net/(price*(1+net/(l/2)));
+ S.cash-=usd;h.qty+=qty;h.cost+=usd;h.value+=qty*price;S.pos[k]=h;commit()}
+function sell(k,price,l){const h=S.pos[k];
+ if(!h)return;if(!(price>0&&l>0))throw Error("No price or liquidity, so it cannot be sold now.");
+ const got=h.qty*price/(1+h.qty*price/(l/2))*(1-FEE);
+ S.cash+=got;S.pnl.push(got-h.cost);delete S.pos[k];commit()}
+async function quote(chain,addr){const p=(await best(chain,[addr]))[addr];if(!p)throw Error("No current market found.");return p}
+let busy=false;
+async function run(job){if(busy)return;busy=true;$("msg").textContent="Working…";
+ try{await job();$("msg").textContent=saved?"":"This browser is not saving your account. Closing the page will lose it."}
+ catch(e){$("msg").textContent=e instanceof TypeError?"Could not reach DexScreener. Check your connection, and open this file in a normal browser, not a preview.":e.message}
+ busy=false}
+function row(title,detail,note,label,act){const r=el("div",null,"row"),d=el("div",title),b=el("button",label);
+ d.append(el("small",detail),el("small",note,"flag"));b.onclick=()=>run(act);r.append(d,b);return r}
+function render(){const v=equity(),n=S.pnl.length;
+ $("eq").textContent="$"+v.toFixed(2);
+ $("stats").textContent=`Cash $${S.cash.toFixed(2)}. Return ${(v-START).toFixed(2)}%. Closed trades ${n}. Win rate ${n?Math.round(S.pnl.filter(x=>x>0).length/n*100)+"%":"not yet known"}. Max drawdown ${(S.dd*100).toFixed(2)}%.`;
+ const rows=Object.entries(S.pos).map(([k,h])=>row(h.sym,`Cost $${h.cost.toFixed(2)}, last value $${h.value.toFixed(2)}`,"","Sell all",
+  async()=>{const p=await quote(h.chain,h.addr);sell(k,Number(p.priceUsd),liq(p))}));
+ $("pos").replaceChildren(...(rows.length?rows:[el("p","No positions. Scan below, then buy.")]))}
+$("scan").onclick=()=>run(async()=>{const by={};
+ for(const t of await get("/token-profiles/latest/v1"))if(CHAINS.includes(t.chainId))(by[t.chainId]??=[]).push(t.tokenAddress);
+ $("list").replaceChildren();
+ for(const [chain,a] of Object.entries(by))for(const [addr,p] of Object.entries(await best(chain,a))){
+  const sym=String(p.baseToken.symbol).slice(0,12);
+  $("list").append(row(`${sym} on ${chain}`,`Liquidity $${Math.round(liq(p)).toLocaleString()}. ${addr}`,flags(p).join(", ")||"no flags raised","Paper buy",
+   async()=>{const q=await quote(chain,addr);buy(chain,addr,sym,Number($("size").value),Number(q.priceUsd),liq(q))}))}});
+$("mark").onclick=()=>run(async()=>{const missed=[];
+ for(const h of Object.values(S.pos)){const p=(await best(h.chain,[h.addr]))[h.addr];if(p?.priceUsd)h.value=h.qty*p.priceUsd;else missed.push(h.sym)}
+ commit();if(missed.length)throw Error("No current price for "+missed.join(", ")+". Showing the last value.")});
+let armed=false;
+$("reset").onclick=()=>{if(!armed){armed=true;$("reset").textContent="Tap again to erase";return}armed=false;$("reset").textContent="Reset account";S=fresh();commit()};
+render();
+</script></body></html>
